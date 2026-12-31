@@ -75,6 +75,10 @@ class EngineConverter : public EngineConverterInterface {
   // Convert functions make it active and Cancel, Reset and Commit
   // functions make it deactive.
   bool IsActive() const override;
+  dictionary::DirectLookupResult LookupDirect(
+      absl::string_view reading) const override;
+  bool DirectLookupCurrent(
+      const dictionary::DirectLookupResult& result) const override;
   bool HasLocalPin(absl::string_view key) const override;
   bool IsSuppressedPair(absl::string_view key,
                         absl::string_view value) const override;

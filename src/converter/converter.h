@@ -88,6 +88,10 @@ class Converter final : public ConverterInterface {
   [[nodiscard]]
   bool StartConversion(const ConversionRequest& request,
                        Segments* segments) const override;
+  dictionary::DirectLookupResult LookupDirect(
+      absl::string_view reading, const config::Config& cfg) const override;
+  bool DirectLookupCurrent(const dictionary::DirectLookupResult& result,
+                           const config::Config& cfg) const override;
   bool IsSuppressedPair(absl::string_view key,
                         absl::string_view value) const override {
     return user_dictionary_.IsSuppressedEntry(key, value);

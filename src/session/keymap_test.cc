@@ -709,6 +709,29 @@ TEST_F(KeyMapTest, DefaultKeyBindings) {
   }
 }
 
+#ifdef _WIN32
+TEST_F(KeyMapTest, DirectLookupRequiresStandaloneConversionBinding) {
+  config::Config config;
+  config.set_session_keymap(config::Config::CUSTOM);
+  config.set_custom_keymap_table(
+      "status\tkey\tcommand\n"
+      "Conversion\tCtrl F12\tDirectDictionaryLookup\n"
+      "Conversion\tEnter\tCommit\n"
+      "Prediction\tCtrl F11\tDirectDictionaryLookup\n");
+  KeyMapManager manager(config);
+  commands::KeyEvent key;
+  ConversionState::Commands command;
+  ASSERT_TRUE(KeyParser::ParseKey("Ctrl F12", &key));
+  ASSERT_TRUE(manager.GetCommandConversion(key, &command));
+  EXPECT_EQ(command, ConversionState::DIRECT_DICTIONARY_LOOKUP);
+  ASSERT_TRUE(KeyParser::ParseKey("Enter", &key));
+  ASSERT_TRUE(manager.GetCommandConversion(key, &command));
+  EXPECT_EQ(command, ConversionState::COMMIT);
+  ASSERT_TRUE(KeyParser::ParseKey("Ctrl F11", &key));
+  EXPECT_FALSE(manager.GetCommandPrediction(key, &command));
+}
+#endif  // _WIN32
+
 TEST_F(KeyMapTest, LoadStreamWithErrors) {
   KeyMapManager manager;
   KeyMapManagerTestPeer manager_peer(manager);

@@ -38,6 +38,7 @@
 #include "absl/strings/string_view.h"
 #include "dictionary/dictionary_interface.h"
 #include "dictionary/dictionary_token.h"
+#include "dictionary/direct_lookup.h"
 #include "dictionary/pos_matcher.h"
 #include "request/options.h"
 
@@ -67,6 +68,9 @@ class DictionaryImpl : public DictionaryInterface {
 
   bool HasKey(absl::string_view key) const override;
   bool HasValue(absl::string_view value) const override;
+
+  // Foreground exact matches only. No ValueDictionary, aliases or ranking.
+  DirectLookupResult LookupDirect(absl::string_view reading) const;
 
   // Read-only dictionary entry data, NOT ranked conversion candidates.
   // Source is determined from the dictionary being searched, rather than

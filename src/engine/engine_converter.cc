@@ -500,6 +500,21 @@ bool EngineConverter::Convert(const composer::Composer& composer,
   return true;
 }
 
+dictionary::DirectLookupResult EngineConverter::LookupDirect(
+    absl::string_view reading) const {
+  if (!CheckState(CONVERSION) || request_type_ != ConversionRequest::CONVERSION ||
+      request_->is_incognito_mode() || segments_.conversion_segments_size() != 1 ||
+      segment_index_ != 0 || segments_.conversion_segment(0).key() != reading) {
+    return {};
+  }
+  return converter_->LookupDirect(reading, *config_);
+}
+
+bool EngineConverter::DirectLookupCurrent(
+    const dictionary::DirectLookupResult& result) const {
+  return converter_->DirectLookupCurrent(result, *config_);
+}
+
 bool EngineConverter::HasLocalPin(absl::string_view key) const {
   return local_view_ && FilePin(key, local_scope_).has_value();
 }

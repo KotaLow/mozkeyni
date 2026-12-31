@@ -117,6 +117,10 @@ class EngineConverterInterface {
   // Indicate if the conversion session is active or not.  In general,
   // Convert functions make it active and Cancel, Reset and Commit
   // functions make it deactive.
+  virtual dictionary::DirectLookupResult LookupDirect(
+      absl::string_view) const { return {}; }
+  virtual bool DirectLookupCurrent(
+      const dictionary::DirectLookupResult&) const { return false; }
   virtual bool HasLocalPin(absl::string_view) const { return false; }
   virtual bool IsSuppressedPair(absl::string_view, absl::string_view) const {
     return false;

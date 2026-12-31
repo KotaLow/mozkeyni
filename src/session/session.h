@@ -50,6 +50,7 @@
 #include "mitsume/worker.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
+#include "session/direct_lookup.h"
 #include "session/ime_context.h"
 #include "session/keymap.h"
 #include "session/nagamochi_history.h"
@@ -794,6 +795,13 @@ class Session {
   // would not be used from SendKey but used from SendCommand because
   // it requires the argument id.
   bool SelectCandidate(mozc::commands::Command* command);
+
+  // Keep the one-shot result out of the normal conversion and Undo state.
+  std::optional<DirectLookupMenu> direct_lookup_;
+  bool DirectLookupAllowed(const commands::Input& input) const;
+  bool OpenDirectLookup(commands::Command* command);
+  bool HandleDirectLookup(commands::Command* command);
+  bool ShowDirectLookup(commands::Command* command) const;
 
   // Validate a visible conversion candidate before persisting a user pin.
   bool UpdatePinnedCandidate(mozc::commands::Command* command, bool pin);

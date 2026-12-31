@@ -221,6 +221,7 @@ mozc_cc_test(
 mozc_cc_library(
     name = "session",
     srcs = [
+        "direct_lookup.cc",
         "session.cc",
         "zenz_client_factory.cc",
         "zenz_live_corrector.cc",
@@ -228,6 +229,7 @@ mozc_cc_library(
         "zenz_unix_socket_client.cc",
     ],
     hdrs = [
+        "direct_lookup.h",
         "session.h",
         "zenz_client_factory.h",
         "zenz_live_corrector.h",
@@ -241,6 +243,8 @@ mozc_cc_library(
         "//evaluation/candidates_diff_checker:__pkg__",
     ],
     deps = [
+        "//dictionary:direct_lookup",
+        "//protocol:direct_lookup_id",
         ":ime_context",
         ":key_event_transformer",
         ":keymap",

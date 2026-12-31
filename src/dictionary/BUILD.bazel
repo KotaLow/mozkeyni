@@ -177,6 +177,16 @@ mozc_cc_test(
 )
 
 mozc_cc_library(
+    name = "direct_lookup",
+    hdrs = ["direct_lookup.h"],
+    visibility = [
+        "//converter:__pkg__",
+        "//engine:__pkg__",
+        "//session:__pkg__",
+    ],
+)
+
+mozc_cc_library(
     name = "dictionary_impl",
     srcs = [
         "dictionary_impl.cc",
@@ -192,6 +202,7 @@ mozc_cc_library(
         "//prediction:__pkg__",
     ],
     deps = [
+        ":direct_lookup",
         ":dictionary_interface",
         ":dictionary_token",
         ":pos_matcher",

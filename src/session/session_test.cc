@@ -1340,6 +1340,377 @@ TEST_F(SessionTest, TestOfTestForSetup) {
   }
 }
 
+#ifdef _WIN32
+TEST_F(SessionTest, DirectLookupWithRealEngineAndDenseUserDictionary) {
+  auto engine = EngineFactory::Create().value();
+  auto& dictionary = engine->GetModulesForTesting().GetUserDictionary();
+  dictionary.WaitForReloader();
+  user_dictionary::UserDictionaryStorage storage;
+  auto* source = storage.add_dictionaries();
+  source->set_id(1);
+  source->set_name("Direct lookup test");
+  for (int i = 0; i < 300; ++i) {
+    auto* entry = source->add_entries();
+    entry->set_key("こうじ");
+    entry->set_value("試験表記" + std::to_string(i));
+    entry->set_pos(user_dictionary::UserDictionary::NOUN);
+  }
+  ASSERT_TRUE(dictionary.Load(storage));
+
+  Session session(*engine);
+  InitSessionToPrecomposition(&session);
+  config::Config cfg;
+  config::ConfigHandler::GetDefaultConfig(&cfg);
+  cfg.set_use_live_conversion(false);
+  cfg.set_use_auto_conversion(false);
+  cfg.set_use_direct_commit(false);
+  cfg.set_use_zenz_live_correction(false);
+  cfg.set_use_history_suggest(false);
+  cfg.set_use_dictionary_suggest(false);
+  cfg.set_preedit_method(config::Config::ROMAN);
+  session.SetConfig(cfg);
+  session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(cfg));
+  commands::Context field;
+  field.set_revision(51);
+  field.set_local_lexicon_normal_input(true);
+  commands::Command cmd;
+  InsertCharacterCharsWithContext("kouji", field, &session, &cmd);
+  auto key = [&](absl::string_view name) {
+    if (!SetSendKeyCommand(name, &cmd)) return false;
+    *cmd.mutable_input()->mutable_context() = field;
+    return session.SendKey(&cmd);
+  };
+  ASSERT_TRUE(key("Space"));
+  ASSERT_EQ(cmd.output().preedit().segment_size(), 1);
+  cfg.set_session_keymap(config::Config::CUSTOM);
+  cfg.set_custom_keymap_table("status\tkey\tcommand\n"
+                             "Conversion\tCtrl F12\tDirectDictionaryLookup\n");
+  session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(cfg));
+  ASSERT_TRUE(key("Ctrl F12"));
+  ASSERT_GE(cmd.output().candidate_window().size(), 300);
+  ASSERT_TRUE(key("End"));
+  const auto& window = cmd.output().candidate_window();
+  ASSERT_GT(window.candidate_size(), 0);
+  EXPECT_LE(window.candidate_size(), 9);
+  EXPECT_EQ(cmd.output().all_candidate_words().candidates_size(),
+            window.candidate_size());
+  const auto last = window.candidate(window.candidate_size() - 1);
+  ASSERT_EQ(last.index(), window.size() - 1);
+  EXPECT_EQ(last.annotation().description(), "ユーザー");
+  EXPECT_TRUE(absl::StartsWith(last.value(), "試験表記"));
+  ASSERT_TRUE(key("Enter"));
+  EXPECT_EQ(cmd.output().result().key(), "こうじ");
+  EXPECT_EQ(cmd.output().result().value(), last.value());
+  EXPECT_FALSE(cmd.output().has_preedit());
+}
+
+class DirectLookupSessionTest : public SessionTest {
+ protected:
+  using Results = dictionary::DirectLookupResult;
+  class TestConverter : public MockConverter {
+   public:
+    Results LookupDirect(absl::string_view key,
+                         const config::Config&) const override {
+      ++queries;
+      EXPECT_EQ(key, "こうせい");
+      return rows;
+    }
+    bool DirectLookupCurrent(const Results&,
+                             const config::Config&) const override {
+      return current;
+    }
+    mutable int queries = 0;
+    bool current = true;
+    Results rows;
+  };
+
+  enum class Mode { kOrdinary, kSplit, kPrediction };
+  void Start(Mode mode = Mode::kOrdinary) {
+    converter = std::make_shared<TestConverter>();
+    converter->rows.status = Results::Status::kComplete;
+    converter->rows.entries = {{"厚生", true}, {"校正", true, true}};
+    EXPECT_CALL(engine, CreateEngineConverter).WillRepeatedly([this] {
+      return std::make_unique<engine::EngineConverter>(converter);
+    });
+    session = std::make_unique<Session>(engine);
+    InitSessionToPrecomposition(session.get());
+    config::Config cfg;
+    config::ConfigHandler::GetDefaultConfig(&cfg);
+    cfg.set_use_live_conversion(false);
+    cfg.set_use_auto_conversion(false);
+    cfg.set_use_history_suggest(false);
+    cfg.set_use_dictionary_suggest(false);
+    cfg.set_use_zenz_live_correction(false);
+    cfg.set_use_nagamochi_history(true);
+    cfg.set_use_zenz_feedback_recording(true);
+    cfg.set_preedit_method(config::Config::ROMAN);
+    session->SetConfig(cfg);
+    session->SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(cfg));
+    field.set_revision(42);
+    field.set_local_lexicon_normal_input(true);
+    InsertCharacterCharsWithContext("kousei", field, session.get(), &cmd);
+    ASSERT_EQ(session->context().composer().GetQueryForConversion(), "こうせい");
+    Segments segments;
+    auto add = [&](const std::string& key, const std::string& value, int count) {
+      auto* segment = segments.add_segment();
+      segment->set_key(key);
+      for (int i = 0; i < count; ++i) {
+        auto* c = segment->add_candidate();
+        c->key = c->content_key = key;
+        c->value = c->content_value = i ? value + std::to_string(i) : value;
+      }
+    };
+    if (mode == Mode::kSplit) {
+      add("こう", "高", 1);
+      add("せい", "生", 1);
+    } else {
+      add("こうせい", "構成", 24);
+    }
+    cmd.Clear();
+    if (mode == Mode::kPrediction) {
+      EXPECT_CALL(*converter, StartPredictionWithPreviousSuggestion(_, _, _))
+          .WillOnce(DoAll(SetArgPointee<2>(segments), Return(true)));
+      ASSERT_TRUE(session->PredictAndConvert(&cmd));
+    } else {
+      EXPECT_CALL(*converter, StartConversion(_, _))
+          .WillOnce(DoAll(SetArgPointee<1>(segments), Return(true)));
+      ASSERT_TRUE(session->Convert(&cmd));
+    }
+    ASSERT_EQ(session->context().state(), ImeContext::CONVERSION);
+    cfg.set_session_keymap(config::Config::CUSTOM);
+    cfg.set_custom_keymap_table(
+        "status\tkey\tcommand\n"
+        "Conversion\tCtrl F12\tDirectDictionaryLookup\n"
+        "Conversion\tDown\tConvertNext\n"
+        "Conversion\tEnter\tCommit\n");
+    session->SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(cfg));
+    EXPECT_CALL(*converter, FinishConversion(_, _)).Times(0);
+    EXPECT_CALL(*converter, CommitSegmentValue(_, _, _)).Times(0);
+    EXPECT_CALL(*converter, StartPrediction(_, _)).Times(0);
+    EXPECT_CALL(*converter, LearnExternalConversionResultReversibly(_, _, _, _))
+        .Times(0);
+    EXPECT_CALL(*converter, LearnExternalConversionSegmentsReversibly(_, _, _))
+        .Times(0);
+    ASSERT_EQ(converter->queries, 0);
+  }
+
+  void Key(absl::string_view key) {
+    ASSERT_TRUE(SetSendKeyCommand(key, &cmd));
+    *cmd.mutable_input()->mutable_context() = field;
+    ASSERT_TRUE(session->SendKey(&cmd));
+  }
+
+  void Action(commands::SessionCommand::CommandType type, int id) {
+    SetSendCommandCommand(type, &cmd);
+    cmd.mutable_input()->mutable_command()->set_id(id);
+    *cmd.mutable_input()->mutable_context() = field;
+    ASSERT_TRUE(session->SendCommand(&cmd));
+  }
+
+  MockEngine engine;
+  std::shared_ptr<TestConverter> converter;
+  std::unique_ptr<Session> session;
+  commands::Context field;
+  commands::Command cmd;
+};
+
+TEST_F(DirectLookupSessionTest, CommitChosenValueOnceWithoutLearning) {
+  ASSERT_NO_FATAL_FAILURE(Start());
+  Key("Ctrl F12");
+  ASSERT_EQ(converter->queries, 1);
+  const auto& window = cmd.output().candidate_window();
+  ASSERT_EQ(window.candidate_size(), 2);
+  EXPECT_EQ(window.candidate(1).annotation().description(), "システム・ユーザー");
+  EXPECT_FALSE(window.candidate(1).pin_eligible());
+  const int id = window.candidate(1).id();
+  Action(commands::SessionCommand::SELECT_CANDIDATE, id);
+  EXPECT_FALSE(cmd.output().has_result());
+  EXPECT_EQ(cmd.output().candidate_window().focused_index(), 1);
+  Key("Enter");
+  ASSERT_TRUE(cmd.output().has_result());
+  EXPECT_EQ(cmd.output().result().value(), "校正");
+  EXPECT_EQ(cmd.output().result().key(), "こうせい");
+  EXPECT_FALSE(cmd.output().has_preedit());
+  EXPECT_FALSE(cmd.output().has_candidate_window());
+  EXPECT_EQ(session->context().state(), ImeContext::PRECOMPOSITION);
+  SessionTestPeer peer(*session);
+  EXPECT_FALSE(peer.pending_zenz_feedback_().pending);
+  EXPECT_FALSE(peer.pending_direct_commit_learning_().pending);
+  EXPECT_EQ(peer.nagamochi_history_().WithHistory("q"), "q");
+  Action(commands::SessionCommand::SUBMIT_CANDIDATE, id);
+  EXPECT_FALSE(cmd.output().has_result());
+}
+
+TEST_F(DirectLookupSessionTest, ReachesLastPageAndRejectsOldOrInvisibleIds) {
+  ASSERT_NO_FATAL_FAILURE(Start());
+  converter->rows.entries.clear();
+  for (int i = 1; i <= 300; ++i) {
+    converter->rows.entries.push_back({"校正" + std::to_string(i), true});
+  }
+  Key("Ctrl F12");
+  ASSERT_EQ(cmd.output().candidate_window().size(), 300);
+  const int old = cmd.output().candidate_window().candidate(0).id();
+  Key("Escape");
+  Key("Ctrl F12");
+  const int first = cmd.output().candidate_window().candidate(0).id();
+  Key("PageDown");
+  EXPECT_GT(cmd.output().candidate_window().focused_index(), 0);
+  Key("End");
+  Action(commands::SessionCommand::SELECT_CANDIDATE, old);
+  Action(commands::SessionCommand::SELECT_CANDIDATE, first);
+  EXPECT_EQ(cmd.output().candidate_window().focused_index(), 299);
+  EXPECT_LE(cmd.output().candidate_window().candidate_size(), 9);
+  Key("Enter");
+  EXPECT_EQ(cmd.output().result().value(), "校正300");
+}
+
+TEST_F(DirectLookupSessionTest, EscapeRestoresExactViewportAndFocus) {
+  ASSERT_NO_FATAL_FAILURE(Start());
+  EXPECT_CALL(*converter, FocusSegmentValue(_, _, _)).WillRepeatedly(Return(true));
+  for (int i = 0; i < 12; ++i) Key("Down");
+  ASSERT_TRUE(cmd.output().has_candidate_window());
+  ASSERT_GT(cmd.output().candidate_window().candidate(0).index(), 0);
+  auto before = cmd.output();
+  Key("Ctrl F12");
+  Key("Down");
+  ASSERT_TRUE(SetSendKeyCommand("Enter", &cmd));
+  cmd.mutable_input()->set_type(commands::Input::TEST_SEND_KEY);
+  ASSERT_TRUE(session->TestSendKey(&cmd));
+  EXPECT_FALSE(cmd.output().has_result());
+  EXPECT_FALSE(cmd.output().has_candidate_window());
+  Key("Escape");
+  EXPECT_FALSE(cmd.output().has_result());
+  EXPECT_EQ(cmd.output().candidate_window().SerializeAsString(),
+            before.candidate_window().SerializeAsString());
+  EXPECT_EQ(cmd.output().preedit().SerializeAsString(),
+            before.preedit().SerializeAsString());
+  EXPECT_EQ(converter->queries, 1);
+}
+
+TEST_F(DirectLookupSessionTest, TimerCannotCommitOrReplaceSelection) {
+  ASSERT_NO_FATAL_FAILURE(Start());
+  Key("Ctrl F12");
+  Key("Down");
+  Action(commands::SessionCommand::APPLY_ZENZ_LIVE_CORRECTION, 0);
+  EXPECT_FALSE(cmd.output().has_result());
+  EXPECT_FALSE(cmd.output().has_candidate_window());
+  Key("Enter");
+  EXPECT_EQ(cmd.output().result().value(), "校正");
+  EXPECT_EQ(converter->queries, 1);
+}
+
+TEST_F(DirectLookupSessionTest, ChangedFocusCancelsEvenOnEnter) {
+  ASSERT_NO_FATAL_FAILURE(Start());
+  Key("Ctrl F12");
+  ASSERT_EQ(converter->queries, 1);
+  field.set_revision(43);
+  Key("Enter");
+  EXPECT_FALSE(cmd.output().has_result());
+  EXPECT_FALSE(cmd.output().has_preedit());
+  EXPECT_FALSE(cmd.output().has_candidate_window());
+}
+
+TEST_F(DirectLookupSessionTest, RevokedSourceAndRevertCannotCommit) {
+  ASSERT_NO_FATAL_FAILURE(Start());
+  Key("Ctrl F12");
+  ASSERT_EQ(converter->queries, 1);
+  const int id = cmd.output().candidate_window().candidate(0).id();
+  converter->current = false;
+  Key("Enter");
+  EXPECT_FALSE(cmd.output().has_result());
+  Action(commands::SessionCommand::REVERT, 0);
+  Action(commands::SessionCommand::SUBMIT_CANDIDATE, id);
+  EXPECT_FALSE(cmd.output().has_result());
+  EXPECT_FALSE(cmd.output().has_preedit());
+}
+
+TEST_F(DirectLookupSessionTest, EmptyPartialAndFailedAreDistinctAndReversible) {
+  ASSERT_NO_FATAL_FAILURE(Start());
+  converter->rows.entries.clear();
+  for (const auto& [status, notice] :
+       {std::pair{Results::Status::kComplete, "システム・ユーザー辞書に一致なし"},
+        std::pair{Results::Status::kPartial, "検索を途中で終了しました"},
+        std::pair{Results::Status::kUnavailable, "辞書を検索できませんでした"}}) {
+    converter->rows.status = status;
+    Key("Ctrl F12");
+    ASSERT_EQ(cmd.output().candidate_window().candidate_size(), 1);
+    EXPECT_EQ(cmd.output().candidate_window().candidate(0).value(), notice);
+    Key("Enter");
+    EXPECT_FALSE(cmd.output().has_result());
+    Key("Escape");
+    ASSERT_TRUE(cmd.output().has_preedit());
+    EXPECT_EQ(cmd.output().preedit().segment(0).value(), "構成");
+  }
+}
+
+TEST_F(DirectLookupSessionTest, NoLookupForPrediction) {
+  ASSERT_NO_FATAL_FAILURE(Start(Mode::kPrediction));
+  const auto before = cmd.output().preedit().SerializeAsString();
+  Key("Ctrl F12");
+  EXPECT_EQ(converter->queries, 0);
+  EXPECT_EQ(cmd.output().preedit().SerializeAsString(), before);
+}
+
+TEST_F(DirectLookupSessionTest, NoLookupForSplitConversion) {
+  ASSERT_NO_FATAL_FAILURE(Start(Mode::kSplit));
+  Key("Ctrl F12");
+  EXPECT_EQ(converter->queries, 0);
+  EXPECT_EQ(cmd.output().preedit().segment_size(), 2);
+}
+
+TEST_F(DirectLookupSessionTest, RejectsPasswordAtOpen) {
+  ASSERT_NO_FATAL_FAILURE(Start());
+  field.set_input_field_type(commands::Context::PASSWORD);
+  Key("Ctrl F12");
+  EXPECT_EQ(converter->queries, 0);
+}
+
+TEST_F(DirectLookupSessionTest, RejectsIncognitoRequest) {
+  ASSERT_NO_FATAL_FAILURE(Start());
+  commands::Request request;
+  request.set_is_incognito_mode(true);
+  session->SetRequest(request);
+  Key("Ctrl F12");
+  EXPECT_EQ(converter->queries, 0);
+}
+
+TEST_F(DirectLookupSessionTest, PrivateTransitionCancelsVisibleResults) {
+  ASSERT_NO_FATAL_FAILURE(Start());
+  Key("Ctrl F12");
+  ASSERT_EQ(converter->queries, 1);
+  field.set_is_private_input(true);
+  Key("Enter");
+  EXPECT_FALSE(cmd.output().has_result());
+  EXPECT_FALSE(cmd.output().has_candidate_window());
+  EXPECT_FALSE(cmd.output().has_preedit());
+}
+
+TEST_F(DirectLookupSessionTest, ImplicitSubmitDoesNotInsertEitherCandidate) {
+  ASSERT_NO_FATAL_FAILURE(Start());
+  Key("Ctrl F12");
+  ASSERT_EQ(converter->queries, 1);
+  Action(commands::SessionCommand::SUBMIT, 0);
+  EXPECT_FALSE(cmd.output().has_result());
+  EXPECT_FALSE(cmd.output().has_preedit());
+}
+
+TEST_F(DirectLookupSessionTest, NoLookupForLiveOrSensitiveInput) {
+  ASSERT_NO_FATAL_FAILURE(Start());
+  SessionTestPeer peer(*session);
+  peer.live_conversion_active_() = true;
+  Key("Ctrl F12");
+  peer.live_conversion_active_() = false;
+  peer.pending_zenz_live_().pending = true;
+  Key("Ctrl F12");
+  peer.pending_zenz_live_().pending = false;
+  field.set_is_private_input(true);
+  Key("Ctrl F12");
+  field.set_input_field_type(commands::Context::PASSWORD);
+  Key("Ctrl F12");
+  EXPECT_EQ(converter->queries, 0);
+}
+#endif  // _WIN32
+
 #if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX) || \
     defined(MOZC_TEST_NAGAMOCHI)
 

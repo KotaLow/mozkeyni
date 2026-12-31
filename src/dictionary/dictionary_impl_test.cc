@@ -1062,6 +1062,68 @@ TEST_F(DictionaryImplTest, LexiconTraversalStopsAndSkipsDisallowedRequests) {
 
 }  // namespace
 
+TEST_F(DictionaryImplTest, DirectLookupMergesOnlyExactVisibleSpellings) {
+  auto data = CreateDictionaryData();
+  user_dictionary::UserDictionaryStorage storage;
+  auto* dict = storage.add_dictionaries();
+  auto* entry = dict->add_entries();
+  entry->set_key("はくち");
+  entry->set_value("白痴");
+  entry->set_pos(user_dictionary::UserDictionary::NOUN);
+  ASSERT_TRUE(data->user_dictionary->Load(storage));
+  DictionaryImpl dictionary(
+      std::make_unique<SingleTokenDictionary>(Token("はくち", "白痴")),
+      std::make_unique<SingleTokenDictionary>(Token("はくち", "対象外")),
+      *data->user_dictionary, *data->pos_matcher);
+
+  const auto result = dictionary.LookupDirect("はくち");
+  ASSERT_EQ(result.status, DirectLookupResult::Status::kComplete);
+  ASSERT_EQ(result.entries.size(), 1);
+  EXPECT_EQ(result.entries.front().value, "白痴");
+  EXPECT_TRUE(result.entries.front().system);
+  EXPECT_TRUE(result.entries.front().user);
+  EXPECT_TRUE(dictionary.LookupDirect("はく").entries.empty());
+  EXPECT_EQ(dictionary.LookupDirect("").status,
+            DirectLookupResult::Status::kUnavailable);
+
+  auto* hidden = dict->add_entries();
+  hidden->set_key("はくち");
+  hidden->set_value("白痴");
+  hidden->set_pos(user_dictionary::UserDictionary::SUPPRESSION_WORD);
+  ASSERT_TRUE(data->user_dictionary->Load(storage));
+  EXPECT_TRUE(dictionary.LookupDirect("はくち").entries.empty());
+}
+
+TEST_F(DictionaryImplTest, DirectLookupBeyondCostLimitAndPartialTraversal) {
+  class DenseDictionary final : public DictionaryInterface {
+   public:
+    void LookupExact(absl::string_view key, Callback* callback) const override {
+      const int count = key == "こうじ" ? 300 : 5000;
+      for (int i = 0; i < count; ++i) {
+        if (callback->OnToken(key, key, Token(key, "工事" + std::to_string(i))) !=
+            Callback::TRAVERSE_CONTINUE) return;
+      }
+    }
+  };
+  auto data = CreateDictionaryData();
+  DictionaryImpl dictionary(
+      std::make_unique<DenseDictionary>(),
+      std::make_unique<SingleTokenDictionary>(Token("こうじ", "対象外")),
+      *data->user_dictionary, *data->pos_matcher);
+  const auto result = dictionary.LookupDirect("こうじ");
+  ASSERT_EQ(result.status, DirectLookupResult::Status::kComplete);
+  ASSERT_EQ(result.entries.size(), 300);
+  for (int i = 0; i < 300; ++i) {
+    EXPECT_EQ(result.entries[i].value, "工事" + std::to_string(i));
+  }
+  const auto cost = dictionary.LookupExactCostEntries("こうじ", 300);
+  EXPECT_EQ(cost.entries.size(), 256);
+  EXPECT_TRUE(cost.system_truncated);
+  const auto partial = dictionary.LookupDirect("こうし");
+  EXPECT_EQ(partial.status, DirectLookupResult::Status::kPartial);
+  EXPECT_LT(partial.entries.size(), 5000);
+}
+
 TEST_F(DictionaryImplTest, CostLookupSeparatesSourcesAndIgnoresValueDictionary) {
   auto data = CreateDictionaryData();
   user_dictionary::UserDictionaryStorage storage;

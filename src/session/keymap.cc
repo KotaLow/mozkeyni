@@ -389,6 +389,10 @@ bool KeyMapManager::AddCommand(const std::string& state_name,
     // Switching the visible presentation to ordinary conversion is a
     // stand-alone action. Do not silently discard later macro steps from
     // SendKeyConversionState's special-case dispatch.
+    if (command == "DirectDictionaryLookup" &&
+        (state_name != "Conversion" || command_sequence.size() != 1)) {
+      return false;
+    }
     if ((command == "RevertZenzToMozc" ||
          command == "BlockVisibleZenzCorrection") &&
         command_sequence.size() != 1) {
@@ -804,6 +808,10 @@ void KeyMapManager::InitCommandData() {
   RegisterConversionCommand(
       "ForceZenzLiveCorrectionWithoutFeedback",
       ConversionState::FORCE_ZENZ_LIVE_CORRECTION_WITHOUT_FEEDBACK);
+#ifdef _WIN32
+  RegisterConversionCommand("DirectDictionaryLookup",
+                            ConversionState::DIRECT_DICTIONARY_LOOKUP);
+#endif
   RegisterConversionCommand("RevertZenzToMozc",
                             ConversionState::REVERT_ZENZ_TO_MOZC);
   RegisterConversionCommand("BlockVisibleZenzCorrection",

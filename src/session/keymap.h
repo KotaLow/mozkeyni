@@ -211,6 +211,7 @@ struct ConversionState {
     REPORT_BUG,
     BLOCK_VISIBLE_ZENZ_CORRECTION,  // Manual full-sequence hard block.
     COMMIT_FIRST_SUGGESTION,  // Explicit live passive-suggestion action.
+    DIRECT_DICTIONARY_LOOKUP,
   };
 };
 

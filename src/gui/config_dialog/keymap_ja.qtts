@@ -272,6 +272,10 @@
         <translation>選択候補を履歴から削除／候補を非表示</translation>
     </message>
     <message>
+        <source>DirectDictionaryLookup</source>
+        <translation>辞書から探す</translation>
+    </message>
+    <message>
         <source>RevertZenzToMozc</source>
         <translation>通常のMozc変換に戻す</translation>
     </message>
@@ -284,8 +288,8 @@
         <translation>通常のMozc変換に戻す操作は単独で指定してください。</translation>
     </message>
     <message>
-        <source>Use the return to Mozc or block AI correction command on its own.</source>
-        <translation>通常の Mozc 変換への復帰と AI 補正のブロックは単独で指定してください。</translation>
+        <source>Use this command on its own.</source>
+        <translation>この操作は単独で指定してください。</translation>
     </message>
     <message>
         <source>ForceZenzLiveCorrection</source>

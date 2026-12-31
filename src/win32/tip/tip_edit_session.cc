@@ -46,6 +46,7 @@
 #include "client/client_interface.h"
 #include "protocol/candidate_window.pb.h"
 #include "protocol/commands.pb.h"
+#include "protocol/direct_lookup_id.h"
 #include "renderer/pin_callback_token.h"
 #include "win32/base/conversion_mode_util.h"
 #include "win32/base/deleter.h"
@@ -311,7 +312,15 @@ class AsyncSessionCommandEditSessionImpl final
     // The timer can fire after focus changed. Give the server a fresh
     // revision and privacy veto without acquiring any more document text.
     commands::Context callback_context;
-    if (session_command_.type() == SessionCommand::APPLY_LIVE_CONVERSION ||
+    // Dictionary clicks can only move the highlight. Supply a fresh focus
+    // revision and private-input veto, without reading surrounding text.
+    const bool lookup_click =
+        session_command_.id() >= commands::kDirectLookupIdBase &&
+        (session_command_.type() == SessionCommand::HIGHLIGHT_CANDIDATE ||
+         session_command_.type() == SessionCommand::SELECT_CANDIDATE ||
+         session_command_.type() == SessionCommand::SUBMIT_CANDIDATE);
+    if (lookup_click ||
+        session_command_.type() == SessionCommand::APPLY_LIVE_CONVERSION ||
         session_command_.type() == SessionCommand::APPLY_ZENZ_LIVE_CORRECTION) {
       if (auto* thread = text_service_->GetThreadContext()) {
         callback_context.set_revision(thread->GetFocusRevision());

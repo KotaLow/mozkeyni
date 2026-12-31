@@ -64,6 +64,7 @@
 #include "engine/pinned_candidate_store.h"
 #include "protocol/commands.pb.h"
 #include "protocol/config.pb.h"
+#include "protocol/direct_lookup_id.h"
 #include "session/ime_context.h"
 #include "session/key_event_transformer.h"
 #include "session/keymap.h"
@@ -2413,6 +2414,36 @@ bool Session::SendCommand(commands::Command* command) {
     return false;
   }
   const auto type = command->input().command().type();
+  if (direct_lookup_) {
+    if (type == commands::SessionCommand::GET_STATUS) return GetStatus(command);
+    if (type == commands::SessionCommand::APPLY_LIVE_CONVERSION ||
+        type == commands::SessionCommand::APPLY_ZENZ_LIVE_CORRECTION ||
+        type == commands::SessionCommand::RESUME_COMMAND_SEQUENCE) {
+      // A delayed command is never an authorization to publish the menu.
+      command->mutable_output()->set_consumed(true);
+      return GetStatus(command);
+    }
+    if (type == commands::SessionCommand::RESET_CONTEXT ||
+        type == commands::SessionCommand::REVERT ||
+        type == commands::SessionCommand::SWITCH_INPUT_FIELD_TYPE ||
+        type == commands::SessionCommand::TURN_OFF_IME) {
+      // End the draft before a command can implicitly submit its hidden top.
+      direct_lookup_.reset();
+      if (type == commands::SessionCommand::TURN_OFF_IME ||
+          type == commands::SessionCommand::SWITCH_INPUT_FIELD_TYPE) {
+        SetStateToPredompositionAndCancel(context_.get());
+      }
+    } else {
+      return HandleDirectLookup(command);
+    }
+  }
+  if (command->input().command().id() >= commands::kDirectLookupIdBase &&
+      (type == commands::SessionCommand::SELECT_CANDIDATE ||
+       type == commands::SessionCommand::HIGHLIGHT_CANDIDATE ||
+       type == commands::SessionCommand::SUBMIT_CANDIDATE)) {
+    // Never pass an expired dictionary ID to the ordinary commit path.
+    return DoNothing(command);
+  }
   if (type != commands::SessionCommand::APPLY_LIVE_CONVERSION &&
       type != commands::SessionCommand::APPLY_ZENZ_LIVE_CORRECTION &&
       type != commands::SessionCommand::RESUME_COMMAND_SEQUENCE) {
@@ -2635,6 +2666,14 @@ bool Session::TestSendKey(commands::Command* command) {
   }
 
   const commands::KeyEvent& key = command->input().key();
+
+  if (direct_lookup_) {
+    // TSF probes carry no positive input-scope grant. Reserve the key, but
+    // neither expose dictionary text nor move focus until SEND_KEY.
+    command->mutable_output()->set_consumed(true);
+    OutputMode(command);
+    return true;
+  }
 
   // TEST_SEND_KEY is a *probe* (notably on Windows TSF).  In particular,
   // EchoBack(), EchoBackAndClearUndoContext(), Revert(), and DoNothing() can
@@ -2860,6 +2899,11 @@ bool Session::SendKey(commands::Command* command) {
   TransformInput(command->mutable_input());
   // To support indirect IME on/off by using KeyEvent::activated, use effective
   // state instead of directly using context_->state().
+  if (direct_lookup_ && input.key().has_activated() &&
+      !input.key().activated()) {
+    direct_lookup_.reset();
+    SetStateToPredompositionAndCancel(context_.get());
+  }
   HandleIndirectImeOnOff(command);
 
   bool result = false;
@@ -2877,7 +2921,8 @@ bool Session::SendKey(commands::Command* command) {
       break;
 
     case ImeContext::CONVERSION:
-      result = SendKeyConversionState(command);
+      result = direct_lookup_ ? HandleDirectLookup(command)
+                              : SendKeyConversionState(command);
       break;
 
     case ImeContext::NONE:
@@ -3419,6 +3464,9 @@ bool Session::ExecuteConversionCommand(
       return HasVisibleZenzLiveCorrection()
                  ? RevertZenzLiveCorrectionToNormalConversion(command)
                  : DoNothing(command);
+    case keymap::ConversionState::DIRECT_DICTIONARY_LOOKUP:
+      // Only dispatch from a standalone physical conversion key.
+      return DoNothing(command);
     case keymap::ConversionState::BLOCK_VISIBLE_ZENZ_CORRECTION:
       return BlockVisibleZenzCorrection(command);
     case keymap::ConversionState::BACKSPACE:
@@ -3852,6 +3900,10 @@ bool Session::SendKeyConversionState(commands::Command* command) {
       " mode=", input_key.has_mode() ? static_cast<int>(input_key.mode()) : -1,
       " input_style=", static_cast<int>(input_key.input_style())));
 
+  if (key_command == keymap::ConversionState::DIRECT_DICTIONARY_LOOKUP) {
+    return OpenDirectLookup(command);
+  }
+
   // Manual block must run while the visible Zenz snapshot still exists.
   // It is not an ordinary Mozc candidate deletion.
   if (key_command ==
@@ -4274,6 +4326,7 @@ bool Session::CancelLastLearning(commands::Command* command) {
 }
 
 bool Session::Revert(commands::Command* command) {
+  direct_lookup_.reset();
   if (context_->state() == ImeContext::PRECOMPOSITION) RevertNagamochi();
   DiscardPendingDirectCommitLearning(
       "revert_after_direct_commit_learning");
@@ -4305,6 +4358,7 @@ bool Session::Revert(commands::Command* command) {
 }
 
 bool Session::ResetContext(commands::Command* command) {
+  direct_lookup_.reset();
   ClearNagamochiHistory();
   DiscardMitsume();
   ConfirmPendingDirectCommitLearning(
@@ -4772,6 +4826,131 @@ bool Session::SelectCandidateInternal(commands::Command* command) {
   SetSessionState(ImeContext::CONVERSION, context_.get());
 
   return true;
+}
+
+bool Session::DirectLookupAllowed(const commands::Input& input) const {
+  const auto& client = context_->client_context();
+  const auto& converter = context_->converter();
+  return context_->state() == ImeContext::CONVERSION &&
+         converter.CheckState(EngineConverterInterface::CONVERSION) &&
+         !live_conversion_active_ && !live_conversion_pending_ &&
+         !pending_zenz_live_.pending && !HasVisibleZenzLiveCorrection() &&
+         !HasDeferredZenzLivePresentation() && !pending_zenz_feedback_.pending &&
+         !pending_direct_commit_learning_.pending &&
+         !context_->GetConfig().presentation_mode() &&
+         CanPersistZenzLearningFromInput() && SameLocalFocus(client, input) &&
+         client.local_lexicon_normal_input() &&
+         (!input.has_key() || IsLocalLexiconKey(client, input)) &&
+         context_->composer().GetInputFieldType() == commands::Context::NORMAL &&
+         context_->composer().source_text().empty() &&
+         context_->composer().GetHandwritingCompositions().empty() &&
+         converter.LocalLexiconCurrent(&input.config());
+}
+
+bool Session::OpenDirectLookup(commands::Command* command) {
+  std::vector<std::string> keys;
+  if (!command->input().has_key() || !DirectLookupAllowed(command->input()) ||
+      !context_->converter().GetConversionSegmentKeys(&keys) ||
+      keys.size() != 1 || keys.front().empty() ||
+      keys.front() != context_->composer().GetQueryForConversion()) {
+    return DoNothing(command);
+  }
+
+  auto result = context_->converter().LookupDirect(keys.front());
+  direct_lookup_.emplace(keys.front(), std::move(result),
+                         context_->GetRequest().candidate_page_size());
+  return ShowDirectLookup(command);
+}
+
+bool Session::ShowDirectLookup(commands::Command* command) const {
+  auto* output = command->mutable_output();
+  output->set_consumed(true);
+  OutputMode(command);
+  direct_lookup_->Fill(output);
+  return true;
+}
+
+bool Session::HandleDirectLookup(commands::Command* command) {
+  const auto& input = command->input();
+  const auto& action = input.command();
+  auto& menu = *direct_lookup_;
+  std::vector<std::string> keys;
+  // SUBMIT can be generated by the host on focus loss. Only a foreground
+  // Enter key, never a timer, mouse message or implicit submit, may insert.
+  if (action.type() == commands::SessionCommand::SUBMIT ||
+      !DirectLookupAllowed(input) ||
+      !context_->converter().GetConversionSegmentKeys(&keys) ||
+      keys.size() != 1 || keys.front() != menu.reading() ||
+      menu.reading() != context_->composer().GetQueryForConversion()) {
+    return Revert(command);
+  }
+
+  if (input.has_key() &&
+      input.key().special_key() == commands::KeyEvent::ESCAPE) {
+    direct_lookup_.reset();
+    return DoNothing(command);
+  }
+
+  using Status = dictionary::DirectLookupResult::Status;
+  if (menu.result().status != Status::kUnavailable &&
+      (!context_->converter().DirectLookupCurrent(menu.result()) ||
+       (!menu.result().entries.empty() &&
+        context_->converter().IsSuppressedPair(menu.reading(),
+                                                menu.selected())))) {
+    direct_lookup_.emplace(keys.front(), dictionary::DirectLookupResult{}, 1);
+    return ShowDirectLookup(command);
+  }
+  if (input.has_command()) {
+    if (action.has_id() &&
+        (action.type() == commands::SessionCommand::SELECT_CANDIDATE ||
+         action.type() == commands::SessionCommand::HIGHLIGHT_CANDIDATE ||
+         action.type() == commands::SessionCommand::SUBMIT_CANDIDATE)) {
+      menu.SelectVisible(action.id());
+    }
+    return ShowDirectLookup(command);
+  }
+
+  using Key = commands::KeyEvent;
+  switch (input.key().special_key()) {
+    case Key::DOWN:
+    case Key::SPACE:
+      menu.Move(1);
+      break;
+    case Key::UP:
+      menu.Move(-1);
+      break;
+    case Key::PAGE_DOWN:
+      menu.Move(menu.page_size());
+      break;
+    case Key::PAGE_UP:
+      menu.Move(-menu.page_size());
+      break;
+    case Key::HOME:
+      menu.First();
+      break;
+    case Key::END:
+      menu.Last();
+      break;
+    case Key::ENTER:
+      if (menu.result().entries.empty()) break;
+      // Never commit the underlying segment, run its rewriters or publish a
+      // selected_alternative. No prediction, pin, Undo or Zenz observation.
+      engine::output::FillConversionResultWithoutNormalization(
+          menu.reading(), menu.selected(),
+          command->mutable_output()->mutable_result());
+      direct_lookup_.reset();
+      ClearUndoContext();
+      ClearPendingRerankedPreeditCommitAfterConvertCancel();
+      ClearLiveConversionState();
+      context_->mutable_converter()->Reset();
+      SetSessionState(ImeContext::PRECOMPOSITION, context_.get());
+      command->mutable_output()->set_consumed(true);
+      OutputMode(command);
+      return true;
+    default:
+      break;
+  }
+  return ShowDirectLookup(command);
 }
 
 bool Session::UpdatePinnedCandidate(commands::Command* command, bool pin) {

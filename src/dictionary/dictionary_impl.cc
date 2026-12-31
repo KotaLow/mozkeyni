@@ -31,6 +31,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <map>
 #include <memory>
 #include <string>
 #include <utility>
@@ -41,6 +42,7 @@
 #include "absl/log/check.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
+#include "base/strings/unicode.h"
 #include "base/util.h"
 #include "dictionary/dictionary_interface.h"
 #include "dictionary/dictionary_token.h"
@@ -472,6 +474,74 @@ void OrdinaryLexicon::LookupPrefix(
       return;
     }
   }
+}
+
+namespace {
+
+bool Displayable(absl::string_view text) {
+  if (text.empty() || text.size() > 512 || !Util::IsValidUtf8(text)) return false;
+  for (char32_t c : Utf8AsChars32(text)) {
+    if (!Util::IsAcceptableCharacterAsCandidate(c)) return false;
+  }
+  return true;
+}
+
+class DirectCollector final : public DictionaryInterface::Callback {
+ public:
+  DirectCollector(absl::string_view reading, const UserDictionaryInterface& user,
+                  DirectLookupResult& result)
+      : reading_(reading), user_(user), result_(result) {}
+
+  void Collect(const DictionaryInterface& source, bool user_source) {
+    user_source_ = user_source;
+    remaining_ = 4096;  // Per-source visit budget, including suppressed tokens.
+    source.LookupExact(reading_, this);
+  }
+
+  ResultType OnToken(absl::string_view, absl::string_view, Token token) override {
+    if (remaining_ == 0) {
+      result_.status = DirectLookupResult::Status::kPartial;
+      return TRAVERSE_DONE;
+    }
+    --remaining_;
+    if (token.key != reading_) return TRAVERSE_CONTINUE;
+    if (!Displayable(token.value)) {
+      result_.status = DirectLookupResult::Status::kPartial;
+      return TRAVERSE_CONTINUE;
+    }
+    if (user_.IsSuppressedEntry(reading_, token.value)) return TRAVERSE_CONTINUE;
+    const auto [it, added] =
+        positions_.try_emplace(token.value, result_.entries.size());
+    if (added) result_.entries.push_back({std::move(token.value)});
+    auto& entry = result_.entries[it->second];
+    if (user_source_) {
+      entry.user = true;
+    } else {
+      entry.system = true;
+    }
+    return TRAVERSE_CONTINUE;
+  }
+
+ private:
+  const absl::string_view reading_;
+  const UserDictionaryInterface& user_;
+  DirectLookupResult& result_;
+  std::map<std::string, size_t> positions_;
+  size_t remaining_ = 0;
+  bool user_source_ = false;
+};
+
+}  // namespace
+
+DirectLookupResult DictionaryImpl::LookupDirect(absl::string_view reading) const {
+  if (!Displayable(reading)) return {};
+  DirectLookupResult result;
+  result.user_index = user_dictionary_.UserIndexVersion();
+  result.status = DirectLookupResult::Status::kComplete;
+  DirectCollector collector(reading, user_dictionary_, result);
+  collector.Collect(*system_dictionary_, /*user_source=*/false);
+  collector.Collect(user_dictionary_, /*user_source=*/true);
+  return result;
 }
 
 DictionaryImpl::CostLookupResult DictionaryImpl::LookupExactCostEntries(

@@ -634,6 +634,7 @@ mozc_cc_library(
         "//session:__pkg__",
     ],
     deps = [
+        "//dictionary:direct_lookup",
         ":segments",
         "//request:conversion_request",
         "@com_google_absl//absl/strings",
@@ -654,6 +655,7 @@ mozc_cc_library(
         "//rewriter:__pkg__",
     ],
     deps = [
+        "//dictionary:dictionary_impl",
         ":attribute",
         ":caching_connector",
         ":converter_interface",

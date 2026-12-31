@@ -137,7 +137,8 @@ CommandSequenceEditorDialog::CommandSequenceEditorDialog(
     for (int i = 0; i < sequence_list_->count(); ++i) {
       const QString raw =
           sequence_list_->item(i)->data(kRawCommandRole).toString();
-      if ((raw == QStringLiteral("RevertZenzToMozc") ||
+      if ((raw == QStringLiteral("DirectDictionaryLookup") ||
+           raw == QStringLiteral("RevertZenzToMozc") ||
            raw == QStringLiteral("BlockVisibleZenzCorrection")) &&
           sequence_list_->count() != 1) {
         QMessageBox::warning(
@@ -146,7 +147,7 @@ CommandSequenceEditorDialog::CommandSequenceEditorDialog(
                                         "Invalid command sequence"),
             QCoreApplication::translate(
                 "mozc::gui::KeyMapEditorDialog",
-                "Use the return to Mozc or block AI correction command on its own."));
+                "Use this command on its own."));
         return;
       }
       if ((i == 0 && raw.startsWith(QStringLiteral("Delay("))) ||

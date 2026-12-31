@@ -39,6 +39,7 @@
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "converter/segments.h"
+#include "dictionary/direct_lookup.h"
 #include "request/conversion_request.h"
 
 namespace mozc {
@@ -98,6 +99,11 @@ class ConverterInterface {
   virtual bool IsSuppressedPair(absl::string_view, absl::string_view) const {
     return false;
   }
+  virtual dictionary::DirectLookupResult LookupDirect(
+      absl::string_view, const config::Config&) const { return {}; }
+  virtual bool DirectLookupCurrent(const dictionary::DirectLookupResult&,
+                                   const config::Config&) const { return false; }
+
   // Only foreground entry points can issue a scope. Internal conversions
   // do not consult a global toggle or the permanent dictionary list.
   virtual std::shared_ptr<const LocalLexiconScope> CaptureLocalScope(

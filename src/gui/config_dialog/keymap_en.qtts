@@ -272,6 +272,10 @@
         <translation>Remove selected candidate from history / hide candidate</translation>
     </message>
     <message>
+        <source>DirectDictionaryLookup</source>
+        <translation>Search dictionaries</translation>
+    </message>
+    <message>
         <source>RevertZenzToMozc</source>
         <translation>Return to ordinary Mozc conversion</translation>
     </message>
@@ -284,8 +288,8 @@
         <translation>Return to Mozc conversion must be used alone.</translation>
     </message>
     <message>
-        <source>Use the return to Mozc or block AI correction command on its own.</source>
-        <translation>Use the return to Mozc or block AI correction command on its own.</translation>
+        <source>Use this command on its own.</source>
+        <translation>Use this command on its own.</translation>
     </message>
     <message>
         <source>ForceZenzLiveCorrection</source>

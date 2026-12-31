@@ -66,6 +66,7 @@
 #include "converter/inner_segment.h"
 #include "converter/reverse_converter.h"
 #include "converter/segments.h"
+#include "dictionary/dictionary_impl.h"
 #include "dictionary/dictionary_interface.h"
 #include "dictionary/pos_matcher.h"
 #include "engine/contextual_candidate_reranker.h"
@@ -183,6 +184,41 @@ Converter::Converter(
   rewriter_ = rewriter_factory(*modules_);
   DCHECK(predictor_);
   DCHECK(rewriter_);
+}
+
+dictionary::DirectLookupResult Converter::LookupDirect(
+    absl::string_view reading, const config::Config& cfg) const {
+  if (cfg.incognito_mode() || cfg.presentation_mode()) return {};
+  const auto* dict = dynamic_cast<const dictionary::DictionaryImpl*>(
+      &modules_->GetDictionary());
+  if (!dict) return {};
+  // The external file is not a source of results. Honor its published
+  // suppression rules even for a spelling absent from normal conversion.
+  const auto external = lexicons_.Acquire(cfg);
+  // While configured files are being loaded their exclusions are unknown.
+  if (cfg.local_lexicon_ids_size() != 0 && external.generation == 0) return {};
+  auto result = dict->LookupDirect(reading);
+  result.external_index = external.index;
+  result.generation = external.generation;
+  if (external.index && external.index->HasSuppressions()) {
+    std::erase_if(result.entries, [&](const auto& row) {
+      return external.index->Suppresses(reading, row.value);
+    });
+  }
+  if (!DirectLookupCurrent(result, cfg)) return {};
+  return result;
+}
+
+bool Converter::DirectLookupCurrent(const dictionary::DirectLookupResult& result,
+                                    const config::Config& cfg) const {
+  const auto user = user_dictionary_.UserIndexVersion();
+  const auto external = lexicons_.Acquire(cfg);
+  return !cfg.incognito_mode() && !cfg.presentation_mode() &&
+         result.generation == external.generation &&
+         !result.external_index.owner_before(external.index) &&
+         !external.index.owner_before(result.external_index) &&
+         !result.user_index.owner_before(user) &&
+         !user.owner_before(result.user_index);
 }
 
 bool Converter::StartConversion(const ConversionRequest& request,
