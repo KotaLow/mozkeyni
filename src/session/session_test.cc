@@ -1369,7 +1369,8 @@ TEST_F(SessionTest, DirectLookupWithRealEngineAndDenseUserDictionary) {
   cfg.set_use_dictionary_suggest(false);
   cfg.set_preedit_method(config::Config::ROMAN);
   session.SetConfig(cfg);
-  session.SetKeyMapManager(std::make_shared<keymap::KeyMapManager>(cfg));
+  auto normal_keys = std::make_shared<keymap::KeyMapManager>(cfg);
+  session.SetKeyMapManager(normal_keys);
   commands::Context field;
   field.set_revision(51);
   field.set_local_lexicon_normal_input(true);
@@ -1382,6 +1383,16 @@ TEST_F(SessionTest, DirectLookupWithRealEngineAndDenseUserDictionary) {
   };
   ASSERT_TRUE(key("Space"));
   ASSERT_EQ(cmd.output().preedit().segment_size(), 1);
+  ASSERT_TRUE(key("Space"));
+  auto candidate_values = [&cmd] {
+    std::vector<std::string> values;
+    for (const auto& word : cmd.output().all_candidate_words().candidates()) {
+      values.push_back(word.value());
+    }
+    return values;
+  };
+  const auto before = candidate_values();
+  ASSERT_FALSE(before.empty());
   cfg.set_session_keymap(config::Config::CUSTOM);
   cfg.set_custom_keymap_table("status\tkey\tcommand\n"
                              "Conversion\tCtrl F12\tDirectDictionaryLookup\n");
@@ -1402,6 +1413,14 @@ TEST_F(SessionTest, DirectLookupWithRealEngineAndDenseUserDictionary) {
   EXPECT_EQ(cmd.output().result().key(), "こうじ");
   EXPECT_EQ(cmd.output().result().value(), last.value());
   EXPECT_FALSE(cmd.output().has_preedit());
+
+  // A one-shot choice must not promote the selected spelling on the next
+  // ordinary conversion, even when there are hundreds of exact matches.
+  session.SetKeyMapManager(normal_keys);
+  InsertCharacterCharsWithContext("kouji", field, &session, &cmd);
+  ASSERT_TRUE(key("Space"));
+  ASSERT_TRUE(key("Space"));
+  EXPECT_EQ(candidate_values(), before);
 }
 
 class DirectLookupSessionTest : public SessionTest {

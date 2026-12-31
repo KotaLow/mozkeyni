@@ -273,6 +273,40 @@ bool LegacyCase() {
   return !table->isSortingEnabled() && RoundTrip(editor, Records(input), true);
 }
 
+#ifdef _WIN32
+// Exercise the compiled catalogs shipped with the editor, including the
+// mapping from a translated label back to the command used by the session.
+bool DirectLookupCase(const QString& catalog, const QString& label) {
+  QTranslator translator;
+  if (!translator.load(catalog) ||
+      !QCoreApplication::installTranslator(&translator)) {
+    return false;
+  }
+  Editor editor;
+  auto* table = editor.mutable_table_widget();
+  table->setSortingEnabled(false);
+  const std::string input = std::string(kCustom) +
+                            "Conversion\tCtrl F12\tDirectDictionaryLookup\n";
+  if (!editor.LoadFromString(input)) return false;
+  const auto matches = table->findItems(label, Qt::MatchExactly);
+  if (matches.size() != 1 || matches.front()->column() != 2 ||
+      matches.front()->data(Qt::UserRole).toString() !=
+          QStringLiteral("DirectDictionaryLookup") ||
+      !RoundTrip(editor, Records(input), true)) {
+    return false;
+  }
+  config::Config config;
+  config.set_session_keymap(config::Config::CUSTOM);
+  config.set_custom_keymap_table(editor.table());
+  keymap::KeyMapManager manager(config);
+  commands::KeyEvent key;
+  keymap::ConversionState::Commands command;
+  return KeyParser::ParseKey("Ctrl F12", &key) &&
+         manager.GetCommandConversion(key, &command) &&
+         command == keymap::ConversionState::DIRECT_DICTIONARY_LOOKUP;
+}
+#endif  // _WIN32
+
 bool InsertCase() {
   Editor editor;
   auto* table = editor.mutable_table_widget();
@@ -314,6 +348,13 @@ int Run() {
   QCoreApplication::installTranslator(&translator);
   check("legacy", LegacyCase());
   QCoreApplication::removeTranslator(&translator);
+#ifdef _WIN32
+  check("direct_lookup_ja", DirectLookupCase(QStringLiteral(":/keymap_ja.qm"),
+                                            QStringLiteral("辞書から探す")));
+  check("direct_lookup_en",
+        DirectLookupCase(QStringLiteral(":/keymap_en.qm"),
+                         QStringLiteral("Search dictionaries")));
+#endif  // _WIN32
   for (auto preset : {config::Config::CUSTOM, config::Config::ATOK,
                       config::Config::MSIME, config::Config::KOTOERI}) {
     const bool custom = preset == config::Config::CUSTOM;
@@ -354,6 +395,9 @@ int main(int argc, char** argv) {
   mozc::SystemUtil::SetUserProfileDirectory(profile.path().toStdString());
   QLocale::setDefault(QLocale::c());
   QApplication app(argc, argv);
+#ifdef _WIN32
+  Q_INIT_RESOURCE(qrc_config_dialog);
+#endif  // _WIN32
   app.setQuitOnLastWindowClosed(false);
   std::cout << "Qt " << qVersion() << std::endl;
   bool unexpected = false;
